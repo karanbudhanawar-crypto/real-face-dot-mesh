@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#03050a">
+<title>Real Face — LED Dot Matrix</title>
+<style>
+:root{color-scheme:dark;--bg:#03050a;--panel:#0c1420;--line:#26384d;--text:#edf5ff;--muted:#91a4ba}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;padding:22px 16px 30px;background:radial-gradient(ellipse at 50% 0%,#172b43,#070b13 48%,#03050a 85%);color:var(--text);font:14px system-ui,Segoe UI,Arial,sans-serif}
+.app{width:min(1100px,100%);margin:auto;display:grid;gap:15px}
+header{text-align:center}h1{font-size:clamp(20px,3vw,30px);letter-spacing:.12em;margin:0}.sub{color:var(--muted);font-size:12px;margin-top:7px}
+.toolbar,.settings{display:flex;flex-wrap:wrap;gap:9px;align-items:center;justify-content:center}
+button,.pick,select{border:1px solid #354b63;border-radius:99px;padding:10px 15px;background:#101c2b;color:var(--text);font:600 12px system-ui;cursor:pointer}
+button:hover,.pick:hover,select:hover{border-color:#8deaff;background:#172c42}.primary{background:#14364a}
+input[type=file]{display:none}
+.stage{height:clamp(350px,58vw,650px);min-height:350px;max-height:70vh;position:relative;overflow:hidden;background:#010207;border:1px solid #293c52;border-radius:18px;box-shadow:0 18px 65px #000b}
+canvas{width:100%;height:100%;display:block}
+.placeholder{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:20px;pointer-events:none}
+.card{max-width:420px;background:#09111ddd;border:1px solid #30465e;border-radius:16px;padding:22px;box-shadow:0 0 40px #09263d}
+.card b{font-size:15px;letter-spacing:.05em}.card p{color:#9fb0c4;font-size:12px;line-height:1.6;margin-bottom:0}
+.settings{padding:13px;border:1px solid #1e2c3e;border-radius:15px;background:#080e18}
+.setting{display:flex;align-items:center;gap:7px;color:#c2d0df;font-size:12px;white-space:nowrap}
+input[type=range]{width:85px;accent-color:#79def7}input[type=checkbox]{accent-color:#79def7}
+select{padding:8px 12px}.status{text-align:center;color:#8deaff;font-size:12px;min-height:18px}
+.note{text-align:center;color:#8193a8;font-size:11px;line-height:1.6;max-width:850px;margin:auto}
+@media(max-width:600px){body{padding:14px 9px 20px}.stage{height:55vh;min-height:320px}.setting{flex:1 1 42%;justify-content:space-between}}
+</style>
+</head>
+<body>
+<main class="app">
+<header><h1>REAL FACE · LED DOT MATRIX</h1><div class="sub">Turn a real portrait into a glowing living pixel display</div></header>
+<section class="toolbar">
+<label class="pick" for="photo">Choose photo</label><input id="photo" type="file" accept="image/*">
+<label class="pick" for="movie">Choose video</label><input id="movie" type="file" accept="video/*">
+<button class="primary" id="camera">Start camera</button><button id="stop">Stop</button><button id="reset">Reset settings</button>
+</section>
+<section class="stage" id="stage"><canvas id="view"></canvas><div class="placeholder" id="placeholder"><div class="card"><b>LOAD A REAL FACE</b><p>Choose a portrait or video, or start your camera. The real face is sampled into hundreds of warm glowing LEDs. Video and camera preserve natural blinks and expressions.</p></div></div></section>
+<section class="settings">
+<label class="setting">Dot spacing <input id="spacing" type="range" min="3" max="12" value="5"><output id="spacingOut">5</output></label>
+<label class="setting">Glow <input id="glow" type="range" min="0" max="20" value="8"><output id="glowOut">8</output></label>
+<label class="setting">Blush <input id="blush" type="range" min="0" max="100" value="42"><output id="blushOut">42%</output></label>
+<label class="setting">Zoom <input id="zoom" type="range" min="70" max="180" value="100"><output id="zoomOut">100%</output></label>
+<label class="setting">Fit <select id="fit"><option value="cover">Face fill</option><option value="contain">Full image</option></select></label>
+<label class="setting">Color <select id="tone"><option value="warm">Warm white</option><option value="cool">Cool white</option><option value="source">Original color</option></select></label>
+<label class="setting"><input id="connect" type="checkbox"> Connect dots</label>
+</section>
+<div class="status" id="status">Waiting for a photo, video or camera.</div>
+<p class="note">A photo is a still portrait with a gentle LED shimmer. For genuine eye blinking, gaze and head motion, use a video or live camera. Camera access requires HTTPS or localhost.</p>
+</main>
+<img id="image" alt="" hidden><video id="video" playsinline muted autoplay hidden></video><canvas id="buffer" hidden></canvas>
+<script>
+(function(){
+"use strict";
+var $=function(id){return document.getElementById(id)};
+var canvas=$("view"),ctx=canvas.getContext("2d",{alpha:false}),buffer=$("buffer"),bctx=buffer.getContext("2d",{willReadFrequently:true});
+var photo=$("photo"),movie=$("movie"),image=$("image"),video=$("video"),placeholder=$("placeholder"),status=$("status");
+var stream=null,url=null,kind="none",ready=false,raf=0,last=0,w=800,h=500,dpr=1;
+var controls={spacing:$("spacing"),glow:$("glow"),blush:$("blush"),zoom:$("zoom"),fit:$("fit"),tone:$("tone"),connect:$("connect")};
+function say(s){status.textContent=s}
+function stopMedia(){if(stream){stream.getTracks().forEach(function(t){t.stop()});stream=null}video.pause();video.srcObject=null}
+function clearUrl(){if(url){URL.revokeObjectURL(url);url=null}}
+function setSource(k){stopMedia();kind=k;ready=false;placeholder.style.display="none"}
+function resize(){var r=canvas.getBoundingClientRect();dpr=Math.min(devicePixelRatio||1,2);w=Math.max(1,Math.round(r.width));h=Math.max(1,Math.round(r.height));canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle="#010207";ctx.fillRect(0,0,w,h)}
+function dimensions(){if(kind==="photo"&&image.complete&&image.naturalWidth)return[image.naturalWidth,image.naturalHeight];if((kind==="video"||kind==="camera")&&video.readyState>=2&&video.videoWidth)return[video.videoWidth,video.videoHeight];return[0,0]}
+function drawBuffer(){var d=dimensions(),sw=d[0],sh=d[1];if(!sw||!sh)return false;var fit=controls.fit.value==="cover"?Math.max(w/sw,h/sh):Math.min(w/sw,h/sh);var s=fit*(+controls.zoom.value/100),dw=sw*s,dh=sh*s,dx=(w-dw)/2,dy=(h-dh)/2;buffer.width=w;buffer.height=h;bctx.fillStyle="#010207";bctx.fillRect(0,0,w,h);bctx.drawImage(kind==="photo"?image:video,dx,dy,dw,dh);return true}
+function dotColor(r,g,b,luma,x,y){var nx=x/w,ny=y/h,bl=+controls.blush.value/100;var a=Math.exp(-(((nx-.31)/.09)**2+((ny-.69)/.09)**2)*1.3),c=Math.exp(-(((nx-.69)/.09)**2+((ny-.69)/.09)**2)*1.3);var mix=Math.min(.62,(a+c)*bl*.55);r=r*(1-mix)+255*mix;g=g*(1-mix)+91*mix;b=b*(1-mix)+153*mix;if(controls.tone.value==="source"){var lift=.7+.3*luma/255;return "rgb("+Math.min(255,r*lift|0)+","+Math.min(255,g*lift|0)+","+Math.min(255,b*lift|0)+")"}return controls.tone.value==="cool"?"#dff7ff":"#ffebcf"}
+function frame(now){raf=requestAnimationFrame(frame);if(!ready||now-last<28)return;last=now;if(!drawBuffer())return;var px;try{px=bctx.getImageData(0,0,w,h).data}catch(e){say("Unable to read this media. Try another file.");return}
+ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle="#010207";ctx.fillRect(0,0,w,h);
+var step=+controls.spacing.value,glow=+controls.glow.value,cols=Math.ceil(w/step),rows=Math.ceil(h/step),dots=[],t=now/1000;
+for(var row=0;row<rows;row++){var y=Math.min(h-1,row*step+step/2);for(var col=0;col<cols;col++){var x=Math.min(w-1,col*step+step/2),i=(Math.floor(y)*buffer.width+Math.floor(x))*4,r=px[i],g=px[i+1],b=px[i+2],l=.2126*r+.7152*g+.0722*b;if(l<13)continue;var v=Math.min(1,Math.pow(l/255,.82)*(1+.05*Math.sin(t*2.1+col*.1+row*.08)));dots.push({x:x,y:y,row:row,col:col,radius:Math.max(.5,step*(.11+.23*v)),color:dotColor(r,g,b,l,x,y),v:v})}}
+if(controls.connect.checked){var map=new Map();dots.forEach(function(p){map.set(p.row+","+p.col,p)});ctx.save();ctx.strokeStyle="rgba(255,224,190,.15)";ctx.lineWidth=.4;dots.forEach(function(p){var q=map.get(p.row+","+(p.col+1));if(q){ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke()}q=map.get((p.row+1)+","+p.col);if(q){ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke()}});ctx.restore()}
+ctx.save();dots.forEach(function(p){ctx.globalAlpha=.23+p.v*.77;ctx.fillStyle=p.color;ctx.shadowColor=p.color;ctx.shadowBlur=glow;ctx.beginPath();ctx.arc(p.x,p.y,p.radius,0,Math.PI*2);ctx.fill()});ctx.restore();
+var shade=ctx.createRadialGradient(w/2,h/2,h*.15,w/2,h/2,Math.max(w,h)*.75);shade.addColorStop(0,"rgba(0,0,0,0)");shade.addColorStop(1,"rgba(0,0,0,.3)");ctx.fillStyle=shade;ctx.fillRect(0,0,w,h)}
+function start(){cancelAnimationFrame(raf);last=0;raf=requestAnimationFrame(frame)}
+photo.addEventListener("change",function(){var f=photo.files&&photo.files[0];if(!f)return;clearUrl();setSource("photo");url=URL.createObjectURL(f);image.onload=function(){ready=true;say("Portrait loaded. Adjust dot spacing, glow and blush.");start()};image.onerror=function(){say("Could not open that image. Try JPG, PNG or WEBP.")};image.src=url});
+movie.addEventListener("change",function(){var f=movie.files&&movie.files[0];if(!f)return;clearUrl();setSource("video");url=URL.createObjectURL(f);video.loop=true;video.src=url;video.onloadeddata=async function(){try{await video.play();ready=true;say("Video playing. Original blinks, expressions and movement are preserved.");start()}catch(e){say("Browser could not play this video. Try an MP4 or WEBM.")}};video.onerror=function(){say("Could not open video. Try MP4 (H.264) or WEBM.")}});
+$("camera").addEventListener("click",async function(){try{clearUrl();setSource("camera");stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:1280},height:{ideal:720}},audio:false});video.srcObject=stream;video.loop=false;await video.play();ready=true;say("Live camera active. Real blinking and facial movement are shown.");start()}catch(e){stopMedia();placeholder.style.display="grid";say("Camera unavailable. Allow permission and use HTTPS or localhost.")}});
+$("stop").addEventListener("click",function(){stopMedia();ready=false;kind="none";placeholder.style.display="grid";say("Stopped. Choose another photo or video, or start the camera.")});
+function outputs(){$("spacingOut").value=controls.spacing.value+" px";$("glowOut").value=controls.glow.value;$("blushOut").value=controls.blush.value+"%";$("zoomOut").value=controls.zoom.value+"%"}
+Object.keys(controls).forEach(function(k){controls[k].addEventListener("input",outputs);controls[k].addEventListener("change",outputs)});
+$("reset").addEventListener("click",function(){controls.spacing.value=5;controls.glow.value=8;controls.blush.value=42;controls.zoom.value=100;controls.fit.value="cover";controls.tone.value="warm";controls.connect.checked=false;outputs()});
+outputs();new ResizeObserver(resize).observe($("stage"));resize();start();
+window.addEventListener("beforeunload",function(){stopMedia();clearUrl();cancelAnimationFrame(raf)});
+})();
+</script>
+</body>
+</html>
